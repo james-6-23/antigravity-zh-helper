@@ -1,0 +1,12 @@
+build/
+dist/
+*.dmg
+*.zip
+*.icns
+*.iconset/
+.DS_Store
+__pycache__/
+*.pyc
+.swiftpm/
+.build/
+sync_meta.json

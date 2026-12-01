@@ -1,0 +1,114 @@
+name: Build & Release macOS App
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sync_dicts:
+        description: 'Sync latest community dictionaries from GitHub before packaging'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Optional tag to publish a GitHub Release (e.g. v2.1.1; leave empty for artifact-only build)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build Universal macOS App (.dmg & .zip)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify Python & JS scripts syntax
+        run: |
+          python3 -m py_compile \
+            Resources/scripts/patch_antigravity.py \
+            Resources/scripts/sync_github_dicts.py
+          node --check Resources/scripts/apply_js_patches.js
+          node -e "JSON.parse(require('fs').readFileSync('Resources/scripts/super_dict_zh_cn.json', 'utf8')); console.log('Dictionary JSON valid')"
+
+      - name: Sync latest community dictionaries (optional)
+        if: ${{ inputs.sync_dicts == true }}
+        run: |
+          python3 Resources/scripts/sync_github_dicts.py --out-dir Resources/scripts
+
+      - name: Determine release version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_RELEASE="true"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+            SHOULD_RELEASE="true"
+          else
+            TAG="v2.1.0-dev.${GITHUB_RUN_NUMBER}"
+            SHOULD_RELEASE="false"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=${TAG}, version=${VERSION}, should_release=${SHOULD_RELEASE}"
+
+      - name: Build & package Universal macOS App
+        run: |
+          chmod +x build.sh
+          ./build.sh --version "${{ steps.meta.outputs.version }}" --universal --package --no-install
+
+      - name: Verify packaged app bundle
+        run: |
+          codesign --verify --deep --strict "build/Antigravity 汉化助手.app"
+          lipo -info "build/Antigravity 汉化助手.app/Contents/MacOS/AntigravityZhHelper"
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload Actions build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Antigravity-Zh-Helper-${{ steps.meta.outputs.tag }}-macOS
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ steps.meta.outputs.should_release == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if ! git rev-parse "$RELEASE_TAG" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag "$RELEASE_TAG"
+            git push origin "$RELEASE_TAG"
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.dmg dist/*.zip dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              dist/*.dmg dist/*.zip dist/SHA256SUMS.txt \
+              --title "Antigravity 汉化助手 ${RELEASE_TAG}" \
+              --generate-notes
+          fi
