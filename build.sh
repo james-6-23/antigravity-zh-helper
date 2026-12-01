@@ -8,7 +8,7 @@ BUILD_DIR="$ROOT/build"
 DIST_DIR="$ROOT/dist"
 INSTALL_DEST="/Applications/$APP_NAME.app"
 
-VERSION="2.1.0"
+VERSION="2.2.0"
 DO_INSTALL=1
 DO_UNIVERSAL=0
 DO_PACKAGE=0
@@ -47,17 +47,19 @@ rm -rf "$BUILD_DIR"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/scripts"
 
 echo "[1/5] Generating macOS AppIcon.icns..."
-swift "$ROOT/generate_icon.swift" "$BUILD_DIR/AppIcon.iconset"
+swift "$ROOT/generate_icon.swift" "$BUILD_DIR/AppIcon.iconset" "$ROOT/Resources/antigravity_mark.png"
 iconutil -c icns "$BUILD_DIR/AppIcon.iconset" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+cp -f "$ROOT/Resources/antigravity_mark.png" "$APP_BUNDLE/Contents/Resources/antigravity_mark.png"
 
 echo "[2/5] Compiling native SwiftUI binary (universal=$DO_UNIVERSAL)..."
-SWIFT_FLAGS=(-O -parse-as-library -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers)
+SWIFT_FLAGS=(-O -parse-as-library -framework SwiftUI -framework AppKit -framework Security -framework UniformTypeIdentifiers)
+SWIFT_SOURCES=("$ROOT/Sources/"*.swift)
 if [[ "$DO_UNIVERSAL" -eq 1 ]]; then
   swiftc "${SWIFT_FLAGS[@]}" -target arm64-apple-macosx14.0 \
-    "$ROOT/Sources/AntigravityZhHelperApp.swift" \
+    "${SWIFT_SOURCES[@]}" \
     -o "$BUILD_DIR/${EXEC_NAME}-arm64"
   swiftc "${SWIFT_FLAGS[@]}" -target x86_64-apple-macosx14.0 \
-    "$ROOT/Sources/AntigravityZhHelperApp.swift" \
+    "${SWIFT_SOURCES[@]}" \
     -o "$BUILD_DIR/${EXEC_NAME}-x86_64"
   lipo -create \
     "$BUILD_DIR/${EXEC_NAME}-arm64" \
@@ -67,7 +69,7 @@ if [[ "$DO_UNIVERSAL" -eq 1 ]]; then
 else
   ARCH="$(uname -m)"
   swiftc "${SWIFT_FLAGS[@]}" -target "${ARCH}-apple-macosx14.0" \
-    "$ROOT/Sources/AntigravityZhHelperApp.swift" \
+    "${SWIFT_SOURCES[@]}" \
     -o "$APP_BUNDLE/Contents/MacOS/$EXEC_NAME"
 fi
 
