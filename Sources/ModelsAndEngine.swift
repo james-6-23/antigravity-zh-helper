@@ -1,10 +1,41 @@
 import AppKit
+import Darwin
 import Foundation
 import Observation
 import Security
 import SwiftUI
 
-// MARK: - Navigation & Log Models
+// MARK: - Permission & Navigation Models
+
+enum AppPermissionState: String, Codable, Equatable, Sendable {
+    case unknown
+    case granted
+    case needsAppManagement   // EPERM (1): macOS TCC App Management permission required
+    case needsFileOwnership   // EACCES (13): POSIX owner/permissions block writing
+
+    var isGranted: Bool { self == .granted }
+
+    var shortLabel: String {
+        switch self {
+        case .granted: return "已授权"
+        case .needsAppManagement: return "未授权"
+        case .needsFileOwnership: return "只读受限"
+        case .unknown: return "待检测"
+        }
+    }
+}
+
+enum PendingProtectedAction: Sendable {
+    case localize
+    case restore
+
+    var actionTitle: String {
+        switch self {
+        case .localize: return "注入简体中文汉化"
+        case .restore: return "还原官方原版"
+        }
+    }
+}
 
 enum AppTab: String, CaseIterable, Identifiable, Sendable {
     case overview
@@ -142,6 +173,11 @@ struct AppStatus: Codable, Sendable, Equatable {
     var dictCount: Int = 0
     var lastSync: String = ""
     var isRunning: Bool = false
+    var permission: AppPermissionState = .unknown
+
+    var hasWritePermission: Bool {
+        permission == .granted
+    }
 }
 
 // MARK: - Pure Swift Native Status Inspector (< 5ms, Zero Python Subprocess!)
@@ -201,10 +237,41 @@ enum NativeStatusInspector {
             // Optimistic initial display before async strict verify settles
             status.signatureOk = sigInfo.hasSignature
             status.signatureVerified = false
+
+            // Non-destructive zero-byte write-open probe for macOS TCC App Management
+            status.permission = probeWritePermission(appPath: normalizedPath)
         }
 
         status.isRunning = HelperEngine.isAntigravityRunning(appPath: normalizedPath)
         return status
+    }
+
+    /// Checks macOS App Management TCC permission (and POSIX writability) on target .app
+    /// by opening Info.plist & app.asar with O_RDWR and closing immediately without writing a byte.
+    /// Leaves code signatures 100% intact and automatically registers this app in System Settings -> App Management if denied.
+    static func probeWritePermission(appPath: String) -> AppPermissionState {
+        let normalizedPath = URL(fileURLWithPath: appPath).standardizedFileURL.path
+        let probeTargets = [
+            "\(normalizedPath)/Contents/Info.plist",
+            "\(normalizedPath)/Contents/Resources/app.asar",
+        ]
+
+        for target in probeTargets {
+            let fd = Darwin.open(target, O_RDWR)
+            if fd >= 0 {
+                Darwin.close(fd)
+            } else {
+                let err = errno
+                if err == EPERM {
+                    return .needsAppManagement
+                }
+                if err == EACCES || err == EROFS {
+                    return .needsFileOwnership
+                }
+                return .needsAppManagement
+            }
+        }
+        return .granted
     }
 
     /// Strict native Security.framework signature validation (runs off main thread).
@@ -536,6 +603,8 @@ final class HelperStore {
     var logSearchText: String = ""
     var autoScrollLogs: Bool = true
     var showRestoreConfirm: Bool = false
+    var showPermissionSheet: Bool = false
+    var pendingProtectedAction: PendingProtectedAction? = nil
     var bannerMessage: String? = nil
     var bannerIsError: Bool = false
     var isDropTargeted: Bool = false
@@ -738,10 +807,84 @@ final class HelperStore {
         }
     }
 
+    static let appManagementSettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles"
+    )!
+
+    func openAppManagementSettings() {
+        // Trigger a fresh kernel probe right before opening Settings so macOS guarantees
+        // "Antigravity 汉化助手" is registered inside Privacy & Security -> App Management
+        let target = appPath
+        let state = NativeStatusInspector.probeWritePermission(appPath: target)
+        var updated = status
+        updated.permission = state
+        status = updated
+
+        if state.isGranted {
+            showPermissionSheet = false
+            setBanner("「App 管理」权限已开启，现在可以直接注入。")
+            return
+        }
+        NSWorkspace.shared.open(Self.appManagementSettingsURL)
+    }
+
+    func recheckPermission(continuePending: Bool = true) async {
+        guard status.exists else { return }
+        let target = appPath
+        let state = await Task.detached(priority: .userInitiated) {
+            NativeStatusInspector.probeWritePermission(appPath: target)
+        }.value
+
+        if appPath == target {
+            var updated = status
+            updated.permission = state
+            status = updated
+        }
+
+        if state.isGranted {
+            let pending = pendingProtectedAction
+            pendingProtectedAction = nil
+            if showPermissionSheet {
+                showPermissionSheet = false
+            }
+            if continuePending, let pending {
+                switch pending {
+                case .localize:
+                    await applyLocalization()
+                case .restore:
+                    await restoreOriginal()
+                }
+            }
+        }
+    }
+
+    private func ensureWritePermission(for action: PendingProtectedAction) async -> Bool {
+        let target = appPath
+        let state = await Task.detached(priority: .userInitiated) {
+            NativeStatusInspector.probeWritePermission(appPath: target)
+        }.value
+
+        var updated = status
+        updated.permission = state
+        status = updated
+
+        if state.isGranted {
+            return true
+        }
+
+        pendingProtectedAction = action
+        showPermissionSheet = true
+        appendLog("⚠️ 检测到尚未授予 macOS「App 管理」权限，已暂停\(action.actionTitle)并打开授权引导。")
+        return false
+    }
+
     func applyLocalization() async {
         guard !isBusy else { return }
         guard status.exists else {
             setBanner("未检测到有效的 Antigravity.app，请检查应用路径。", isError: true)
+            return
+        }
+        guard await ensureWritePermission(for: .localize) else {
             return
         }
         isBusy = true
@@ -815,6 +958,9 @@ final class HelperStore {
 
     func restoreOriginal() async {
         guard !isBusy else { return }
+        guard await ensureWritePermission(for: .restore) else {
+            return
+        }
         isBusy = true
         busyMessage = "正在还原官方原版..."
         bannerMessage = nil

@@ -71,14 +71,49 @@ struct OverviewView: View {
                     }
                 }
                 .help("点击选择其他 Antigravity.app，或直接将 .app 拖入窗口")
+
+                // Pre-Flight Permission Notice Pill (ONLY visible when App Management permission is missing)
+                if store.status.exists && !store.status.hasWritePermission && store.status.permission != .unknown {
+                    Button {
+                        store.pendingProtectedAction = .localize
+                        store.showPermissionSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.orange)
+                            Text(store.status.permission == .needsFileOwnership
+                                 ? "目标应用目录只读，点击查看解决办法"
+                                 : "注入前需先授权「App 管理」权限")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.orange)
+                            Text("去授权 ›")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.orange)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.8)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.opacity)
+                }
             }
 
-            Spacer(minLength: 22)
+            Spacer(minLength: 20)
 
             // MARK: Focused Liquid Glass Action Cluster
             VStack(spacing: 12) {
                 Button {
-                    Task { await store.applyLocalization() }
+                    if store.status.exists && !store.status.hasWritePermission && store.status.permission != .unknown {
+                        store.pendingProtectedAction = .localize
+                        store.showPermissionSheet = true
+                    } else {
+                        Task { await store.applyLocalization() }
+                    }
                 } label: {
                     HStack(spacing: 8) {
                         if store.isBusy {
@@ -86,7 +121,7 @@ struct OverviewView: View {
                                 .controlSize(.small)
                                 .tint(.white)
                         } else {
-                            Image(systemName: store.status.isLocalized ? "sparkles" : "wand.and.stars")
+                            Image(systemName: primaryButtonIcon)
                                 .font(.system(size: 14, weight: .semibold))
                         }
                         Text(primaryButtonTitle)
@@ -96,7 +131,7 @@ struct OverviewView: View {
                     .frame(width: 286)
                     .padding(.vertical, 7)
                 }
-                .liquidProminentButtonStyle(tint: store.status.stageAccent)
+                .liquidProminentButtonStyle(tint: primaryButtonTint)
                 .controlSize(.large)
                 .disabled(store.isBusy || !store.status.exists)
 
@@ -161,9 +196,26 @@ struct OverviewView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var needsAuthFirst: Bool {
+        store.status.exists && !store.status.hasWritePermission && store.status.permission != .unknown
+    }
+
+    private var primaryButtonIcon: String {
+        if needsAuthFirst { return "checkmark.shield" }
+        return store.status.isLocalized ? "sparkles" : "wand.and.stars"
+    }
+
+    private var primaryButtonTint: Color {
+        if needsAuthFirst { return .orange }
+        return store.status.stageAccent
+    }
+
     private var primaryButtonTitle: String {
         if store.isBusy && !store.busyMessage.isEmpty {
             return store.busyMessage
+        }
+        if needsAuthFirst {
+            return "先授权「App 管理」权限"
         }
         return store.status.isLocalized ? "重新注入简体中文" : "一键注入简体中文"
     }

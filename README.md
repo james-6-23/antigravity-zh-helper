@@ -48,9 +48,9 @@ cd antigravity-zh-helper
 ## 自动打包发布工作流（GitHub Actions）
 
 本仓库内置 [.github/workflows/release.yml](.github/workflows/release.yml)：
-- **推送 `v*` 标签**（如 `git tag v2.1.0 && git push origin v2.1.0`）：自动在 `macos-latest` Runner 上编译 Universal `.app`、打包 `.dmg` 与 `.zip`、生成 `SHA256SUMS.txt` 并创建 GitHub Release。
-- **手动触发 (`workflow_dispatch`)**：可在 GitHub Actions 页面勾选是否在打包前先同步最新社区词典，并可指定发布版本号直接发布 Release。
-- **推送到 `main` / PR**：自动执行语法检查与完整构建校验，并上传可下载的 Build Artifact。
+- **推送到 `main`（自动迭代发版）**：在 `macos-latest` Runner 上编译 Universal `.app`、打包 `.dmg` 与 `.zip`、生成 `SHA256SUMS.txt`，并自动计算下一个语义化版本号（若 `build.sh` 基础版本高于最新 tag 则采用该版本，否则自动递增 patch 位如 `v2.2.0 → v2.2.1`），自动打 tag 并发布 GitHub Release。
+- **推送 `v*` 标签 / 手动触发 (`workflow_dispatch`)**：可指定自定义发布标签（留空则同样自动递增），并支持勾选是否在打包前先同步最新社区词典。
+- **Pull Request**：自动执行语法检查与完整构建校验，上传可下载的 Build Artifact（不发布 Release）。
 
 ## 致谢
 

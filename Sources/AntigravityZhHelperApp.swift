@@ -11,11 +11,8 @@ struct MainShellView: View {
 
     var body: some View {
         ZStack {
-            // Layer 0: Calm, restrained Raycast glass canvas with localized Hero halo
-            MinimalistGlassCanvas(
-                accent: store.status.stageAccent,
-                showStageHalo: store.selectedTab == .overview
-            )
+            // Layer 0: Calm, static Raycast glass canvas (zero full-window redraw on tab switch)
+            MinimalistGlassCanvas()
 
             // Layer 1: Minimalist 3-region shell
             VStack(spacing: 0) {
@@ -30,22 +27,24 @@ struct MainShellView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                // Active View
+                // Keep all 3 tabs warm in memory for instant (< 1ms) switching without tearing down GlassEffect layers
                 ZStack {
-                    switch store.selectedTab {
-                    case .overview:
-                        OverviewView(store: store)
-                            .transition(.opacity)
-                    case .console:
-                        ConsoleView(store: store)
-                            .transition(.opacity)
-                    case .backups:
-                        BackupsGuideView(store: store)
-                            .transition(.opacity)
-                    }
+                    OverviewView(store: store)
+                        .opacity(store.selectedTab == .overview ? 1 : 0)
+                        .allowsHitTesting(store.selectedTab == .overview)
+                        .accessibilityHidden(store.selectedTab != .overview)
+
+                    ConsoleView(store: store)
+                        .opacity(store.selectedTab == .console ? 1 : 0)
+                        .allowsHitTesting(store.selectedTab == .console)
+                        .accessibilityHidden(store.selectedTab != .console)
+
+                    BackupsGuideView(store: store)
+                        .opacity(store.selectedTab == .backups ? 1 : 0)
+                        .allowsHitTesting(store.selectedTab == .backups)
+                        .accessibilityHidden(store.selectedTab != .backups)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(.easeOut(duration: 0.14), value: store.selectedTab)
 
                 bottomWhisperBar
                     .padding(.horizontal, 24)
@@ -74,6 +73,17 @@ struct MainShellView: View {
             return true
         }
         .animation(.easeOut(duration: 0.18), value: store.isDropTargeted)
+        .sheet(isPresented: $store.showPermissionSheet) {
+            PermissionSheetView(store: store)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard !store.isBusy && store.status.exists else { return }
+            if !store.status.hasWritePermission || store.showPermissionSheet {
+                Task {
+                    await store.recheckPermission(continuePending: store.showPermissionSheet)
+                }
+            }
+        }
         .alert("还原为官方原版？", isPresented: $store.showRestoreConfirm) {
             Button("取消", role: .cancel) {}
             Button("确认还原", role: .destructive) {
@@ -88,7 +98,7 @@ struct MainShellView: View {
 
     private var topBar: some View {
         ZStack {
-            // Trailing Utility Controls (single GlassEffectContainer)
+            // Trailing Utility Controls (full circular hit area + blocked from window-drag hijacking)
             HStack {
                 Spacer()
                 LiquidGlassGroup(spacing: 6) {
@@ -107,8 +117,9 @@ struct MainShellView: View {
                                     value: store.isRefreshing
                                 )
                                 .frame(width: 28, height: 28)
+                                .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(InstantPillButtonStyle())
                         .liquidGlassCapsule(interactive: true)
                         .help("刷新状态 (⌘R)")
                         .disabled(store.isBusy || store.isRefreshing)
@@ -120,24 +131,25 @@ struct MainShellView: View {
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.primary)
                                 .frame(width: 28, height: 28)
+                                .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(InstantPillButtonStyle())
                         .liquidGlassCapsule(interactive: true)
                         .help("选择 Antigravity.app")
                         .disabled(store.isBusy)
                     }
                 }
+                .background(WindowDragBlocker())
                 .padding(.trailing, 18)
             }
 
-            // Centered Floating Liquid Glass Segmented Pill (monochrome restraint)
+            // Centered Floating Liquid Glass Segmented Pill (full capsule hit target + instant switch)
             HStack(spacing: 2) {
                 ForEach(AppTab.allCases) { tab in
                     let isSelected = store.selectedTab == tab
                     Button {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            store.selectedTab = tab
-                        }
+                        guard store.selectedTab != tab else { return }
+                        store.selectedTab = tab
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: tab.systemImage)
@@ -151,8 +163,8 @@ struct MainShellView: View {
                             }
                         }
                         .foregroundStyle(isSelected ? .primary : .secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5.5)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
                         .background {
                             if isSelected {
                                 Capsule()
@@ -160,11 +172,14 @@ struct MainShellView: View {
                                     .matchedGeometryEffect(id: "navPill", in: navNamespace)
                             }
                         }
+                        .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(InstantPillButtonStyle())
                 }
             }
+            .animation(.easeOut(duration: 0.14), value: store.selectedTab)
             .padding(3.5)
+            .background(WindowDragBlocker())
             .liquidGlassCapsule()
         }
         .frame(height: 36)
@@ -316,6 +331,10 @@ struct AntigravityZhHelperApp: App {
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(store.isBusy)
+
+                Button("打开「App 管理」授权设置…") {
+                    store.showPermissionSheet = true
+                }
             }
         }
     }

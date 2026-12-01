@@ -36,8 +36,9 @@ struct ConsoleView: View {
                                         .matchedGeometryEffect(id: "consoleFilter", in: filterNamespace)
                                 }
                             }
+                            .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(InstantPillButtonStyle())
                     }
                 }
                 .padding(2.5)

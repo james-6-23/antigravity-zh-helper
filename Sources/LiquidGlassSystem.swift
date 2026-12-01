@@ -186,41 +186,41 @@ private struct HairlinePanelModifier: ViewModifier {
     }
 }
 
-// MARK: - Raycast Minimalist Glass Backdrop (Zero Full-Screen Noise)
+// MARK: - Raycast Minimalist Glass Backdrop (Static Cached Surface, Zero Tab-Switch Re-Rasterization)
 
 struct MinimalistGlassCanvas: View {
-    let accent: Color
-    let showStageHalo: Bool
-
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let isDark = colorScheme == .dark
+        (isDark
+            ? Color(red: 0.075, green: 0.082, blue: 0.105).opacity(0.76)
+            : Color(red: 0.965, green: 0.970, blue: 0.980).opacity(0.68))
+            .ignoresSafeArea()
+    }
+}
 
-        ZStack {
-            // Restrained neutral wash so macOS 27 desktop translucency stays calm, high-contrast, and effortless
-            (isDark
-                ? Color(red: 0.075, green: 0.082, blue: 0.105).opacity(0.76)
-                : Color(red: 0.965, green: 0.970, blue: 0.980).opacity(0.68))
+/// Prevents AppKit's `isMovableByWindowBackground` / titlebar drag recognizer from
+/// hijacking or delaying clicks on interactive top-bar pills and icon buttons.
+struct WindowDragBlocker: NSViewRepresentable {
+    final class BlockingNSView: NSView {
+        override var mouseDownCanMoveWindow: Bool { false }
+    }
 
-            // Subtle localized focal halo ONLY behind the CleanMyMac Hero Stage emblem
-            if showStageHalo {
-                RadialGradient(
-                    colors: [
-                        accent.opacity(isDark ? 0.16 : 0.11),
-                        accent.opacity(isDark ? 0.04 : 0.025),
-                        Color.clear,
-                    ],
-                    center: UnitPoint(x: 0.5, y: 0.29),
-                    startRadius: 12,
-                    endRadius: 230
-                )
-            }
-        }
-        .drawingGroup(opaque: false)
-        .animation(.easeInOut(duration: 0.45), value: accent)
-        .animation(.easeOut(duration: 0.25), value: showStageHalo)
-        .ignoresSafeArea()
+    func makeNSView(context: Context) -> NSView {
+        BlockingNSView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// Instant-response button style for top-bar pills (zero drag hesitation + crisp press feedback).
+struct InstantPillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.68 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
 
@@ -249,6 +249,23 @@ struct AntigravityHeroEmblem: View {
         let badgeSize = size * 0.40
 
         ZStack {
+            // Localized subtle status halo directly behind the emblem (no full-window redraw on tab switch)
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            accent.opacity(colorScheme == .dark ? 0.20 : 0.14),
+                            accent.opacity(colorScheme == .dark ? 0.05 : 0.03),
+                            Color.clear,
+                        ],
+                        center: .center,
+                        startRadius: size * 0.18,
+                        endRadius: size * 1.45
+                    )
+                )
+                .frame(width: size * 2.6, height: size * 2.6)
+                .allowsHitTesting(false)
+
             // Delicate status aura ring (animates gently ONLY while busy)
             RoundedRectangle(cornerRadius: corner + 8, style: .continuous)
                 .strokeBorder(

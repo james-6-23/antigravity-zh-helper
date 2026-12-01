@@ -15,13 +15,17 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Optional tag to publish a GitHub Release (e.g. v2.1.1; leave empty for artifact-only build)'
+        description: 'Optional tag to publish a GitHub Release (leave empty to auto-increment from latest tag)'
         required: false
         type: string
         default: ''
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-macos:
@@ -31,6 +35,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -54,16 +60,64 @@ jobs:
         id: meta
         shell: bash
         run: |
+          set -euo pipefail
+          git fetch --tags --force
+
+          next_auto_tag() {
+            # If HEAD is already tagged with vX.Y.Z (e.g. workflow re-run), reuse it cleanly
+            EXISTING_HEAD_TAG="$(git tag --points-at HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n 1 || true)"
+            if [[ -n "$EXISTING_HEAD_TAG" ]]; then
+              echo "$EXISTING_HEAD_TAG"
+              return
+            fi
+
+            BASE_VER="$(sed -n 's/^VERSION="\([^"]*\)"/\1/p' build.sh | head -n 1)"
+            BASE_VER="${BASE_VER:-2.2.0}"
+            LATEST_TAG="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n 1 || true)"
+
+            python3 - "$BASE_VER" "$LATEST_TAG" << 'PY'
+          import sys
+
+          def parse(v: str) -> tuple[int, int, int]:
+              parts = v.lstrip("v").split(".")
+              nums = [int(p) for p in parts[:3]]
+              while len(nums) < 3:
+                  nums.append(0)
+              return tuple(nums)
+
+          base = parse(sys.argv[1])
+          latest_raw = sys.argv[2].strip()
+          if not latest_raw:
+              nxt = base
+          else:
+              latest = parse(latest_raw)
+              if base > latest:
+                  nxt = base
+              else:
+                  nxt = (latest[0], latest[1], latest[2] + 1)
+          print(f"v{nxt[0]}.{nxt[1]}.{nxt[2]}")
+          PY
+          }
+
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME}"
             SHOULD_RELEASE="true"
-          elif [[ -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            if [[ -n "${{ inputs.release_tag }}" ]]; then
+              TAG="${{ inputs.release_tag }}"
+            else
+              TAG="$(next_auto_tag)"
+            fi
+            SHOULD_RELEASE="true"
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            TAG="$(next_auto_tag)"
             SHOULD_RELEASE="true"
           else
-            TAG="v2.1.0-dev.${GITHUB_RUN_NUMBER}"
+            BASE_VER="$(sed -n 's/^VERSION="\([^"]*\)"/\1/p' build.sh | head -n 1)"
+            TAG="v${BASE_VER:-2.2.0}-pr.${GITHUB_RUN_NUMBER}"
             SHOULD_RELEASE="false"
           fi
+
           VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
