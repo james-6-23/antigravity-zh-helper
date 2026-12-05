@@ -28,17 +28,24 @@ enum AppPermissionState: String, Codable, Equatable, Sendable {
 enum PendingProtectedAction: Sendable {
     case localize
     case restore
+    case zedLocalize
+    case zedRestore
 
     var actionTitle: String {
         switch self {
-        case .localize: return "注入简体中文汉化"
-        case .restore: return "还原官方原版"
+        case .localize, .zedLocalize: return "注入简体中文汉化"
+        case .restore, .zedRestore: return "还原官方原版"
         }
+    }
+
+    var isZed: Bool {
+        self == .zedLocalize || self == .zedRestore
     }
 }
 
 enum AppTab: String, CaseIterable, Identifiable, Sendable {
     case overview
+    case zed
     case console
     case backups
 
@@ -46,7 +53,8 @@ enum AppTab: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .overview: return "概览"
+        case .overview: return "Antigravity"
+        case .zed: return "Zed"
         case .console: return "控制台"
         case .backups: return "备份"
         }
@@ -55,10 +63,18 @@ enum AppTab: String, CaseIterable, Identifiable, Sendable {
     var systemImage: String {
         switch self {
         case .overview: return "sparkles"
+        case .zed: return "chevron.left.forwardslash.chevron.right"
         case .console: return "terminal"
         case .backups: return "archivebox"
         }
     }
+}
+
+/// Which application a protected (App Management gated) operation targets.
+struct PermissionContext: Sendable, Equatable {
+    let appName: String
+    let appPath: String
+    let permission: AppPermissionState
 }
 
 enum LogLevel: String, Sendable {
@@ -134,7 +150,7 @@ struct LogEntry: Identifiable, Hashable, Sendable {
 }
 
 struct BackupRecord: Identifiable, Hashable, Sendable {
-    var id: String { version }
+    var id: String { path }
     let version: String
     let path: String
     let sizeBytes: Int64
@@ -286,7 +302,7 @@ enum NativeStatusInspector {
         return SecStaticCodeCheckValidity(code, flags, nil) == errSecSuccess
     }
 
-    private static func readSigningInfo(appPath: String) -> (hasSignature: Bool, isAdhoc: Bool, teamId: String) {
+    static func readSigningInfo(appPath: String) -> (hasSignature: Bool, isAdhoc: Bool, teamId: String) {
         let url = URL(fileURLWithPath: appPath).standardizedFileURL as CFURL
         var staticCode: SecStaticCode?
         guard SecStaticCodeCreateWithPath(url, [], &staticCode) == errSecSuccess,
@@ -367,26 +383,41 @@ final class HelperEngine: Sendable {
             return
         }
 
-        let alwaysRefresh = ["patch_antigravity.py", "apply_js_patches.js", "sync_github_dicts.py"]
-        let copyIfMissing = ["super_dict_zh_cn.json", "preload_runtime_zh_cn.js", "main_patches_zh_cn.js"]
+        let alwaysRefresh = [
+            "patch_antigravity.py",
+            "apply_js_patches.js",
+            "sync_github_dicts.py",
+            "patch_zed.py",
+            "sync_zed_dict.py",
+            "zed_dict_overrides.json",
+        ]
+        let copyIfMissing = [
+            "super_dict_zh_cn.json",
+            "preload_runtime_zh_cn.js",
+            "main_patches_zh_cn.js",
+            "zed_dict_zh_cn.json",
+        ]
+
+        func syncFile(src: String, target: String) {
+            guard fm.fileExists(atPath: src) else { return }
+            if let sAttr = try? fm.attributesOfItem(atPath: src),
+               let tAttr = try? fm.attributesOfItem(atPath: target),
+               let sSize = sAttr[.size] as? NSNumber,
+               let tSize = tAttr[.size] as? NSNumber,
+               let sDate = sAttr[.modificationDate] as? Date,
+               let tDate = tAttr[.modificationDate] as? Date,
+               sSize == tSize && abs(sDate.timeIntervalSince(tDate)) < 1.0 {
+                return
+            }
+            try? fm.removeItem(atPath: target)
+            try? fm.copyItem(atPath: src, toPath: target)
+        }
 
         for name in alwaysRefresh {
-            let src = "\(bundledScripts)/\(name)"
-            let target = "\(dst)/\(name)"
-            if fm.fileExists(atPath: src) {
-                // Skip unnecessary rewrite when file size & mtime already match
-                if let sAttr = try? fm.attributesOfItem(atPath: src),
-                   let tAttr = try? fm.attributesOfItem(atPath: target),
-                   let sSize = sAttr[.size] as? NSNumber,
-                   let tSize = tAttr[.size] as? NSNumber,
-                   let sDate = sAttr[.modificationDate] as? Date,
-                   let tDate = tAttr[.modificationDate] as? Date,
-                   sSize == tSize && abs(sDate.timeIntervalSince(tDate)) < 1.0 {
-                    continue
-                }
-                try? fm.removeItem(atPath: target)
-                try? fm.copyItem(atPath: src, toPath: target)
-            }
+            syncFile(src: "\(bundledScripts)/\(name)", target: "\(dst)/\(name)")
+        }
+        if let dylibSrc = bundledZedDylibPath {
+            syncFile(src: dylibSrc, target: "\(dst)/\(ZedInspector.dylibName)")
         }
         for name in copyIfMissing {
             let src = "\(bundledScripts)/\(name)"
@@ -464,12 +495,17 @@ final class HelperEngine: Sendable {
         return false
     }
 
-    static func scanBackupRecords(versions: [String], currentVersion: String) -> [BackupRecord] {
+    static func scanBackupRecords(
+        versions: [String],
+        currentVersion: String,
+        root: String = HelperEngine.backupRoot,
+        markerFile: String = "app.asar.orig"
+    ) -> [BackupRecord] {
         let fm = FileManager.default
         return versions.map { ver in
-            let dirPath = "\(backupRoot)/\(ver)"
+            let dirPath = "\(root)/\(ver)"
             let dirURL = URL(fileURLWithPath: dirPath)
-            let attrs = try? fm.attributesOfItem(atPath: "\(dirPath)/app.asar.orig")
+            let attrs = try? fm.attributesOfItem(atPath: "\(dirPath)/\(markerFile)")
             let modDate = attrs?[.modificationDate] as? Date
             let totalSize = directorySize(at: dirURL, fileManager: fm)
             return BackupRecord(
@@ -595,7 +631,16 @@ final class HelperStore {
     var status: AppStatus = AppStatus()
     var backupRecords: [BackupRecord] = []
     var autoRestart: Bool = true
+
+    // Zed tab state
+    var zedAppPath: String = ZedInspector.defaultAppPath
+    var zedStatus: AppStatus = AppStatus(appPath: ZedInspector.defaultAppPath)
+    var zedBackupRecords: [BackupRecord] = []
+    var zedAutoRestart: Bool = true
+    var showZedRestoreConfirm: Bool = false
+
     var isBusy: Bool = false
+    var busyTarget: AppTab? = nil
     var isRefreshing: Bool = false
     var busyMessage: String = ""
     var logs: [LogEntry] = []
@@ -677,8 +722,16 @@ final class HelperStore {
         return status.isLocalized ? "简体中文已启用" : "官方英文原版"
     }
 
+    var activePermissionContext: PermissionContext {
+        let isZed = pendingProtectedAction?.isZed ?? (selectedTab == .zed)
+        if isZed {
+            return PermissionContext(appName: "Zed", appPath: zedAppPath, permission: zedStatus.permission)
+        }
+        return PermissionContext(appName: "Antigravity", appPath: appPath, permission: status.permission)
+    }
+
     var heroSubtitle: String {
-        if isBusy && !busyMessage.isEmpty {
+        if isBusy && busyTarget == .overview && !busyMessage.isEmpty {
             return busyMessage
         }
         if !status.exists {
@@ -695,12 +748,17 @@ final class HelperStore {
         guard autoLoad else { return }
         // Fast native status load on frame 1 (< 5ms) + off-main script sync & strict sig verify
         let target = appPath
-        let fast = NativeStatusInspector.inspectFast(
+        let zedTarget = zedAppPath
+        self.status = NativeStatusInspector.inspectFast(
             appPath: target,
             backupRoot: HelperEngine.backupRoot,
             scriptsDir: HelperEngine.persistentScriptsDir
         )
-        self.status = fast
+        self.zedStatus = ZedInspector.inspectFast(
+            appPath: zedTarget,
+            backupRoot: HelperEngine.backupRoot,
+            scriptsDir: HelperEngine.persistentScriptsDir
+        )
 
         Task {
             await Task.detached(priority: .utility) {
@@ -790,7 +848,32 @@ final class HelperStore {
             self.status = updated
             self.backupRecords = records
         }
+        await refreshZedStatus()
         isRefreshing = false
+    }
+
+    func chooseActiveAppBundle() {
+        if selectedTab == .zed {
+            chooseZedBundle()
+        } else {
+            chooseAppBundle()
+        }
+    }
+
+    func handleDroppedApp(url: URL) async {
+        if ZedInspector.isZedBundle(appPath: url.path) {
+            zedAppPath = url.path
+            selectedTab = .zed
+            setBanner("已切换 Zed 目标应用为：\(url.lastPathComponent)")
+            await refreshZedStatus()
+        } else {
+            appPath = url.path
+            if selectedTab == .zed {
+                selectedTab = .overview
+            }
+            setBanner("已切换目标应用为：\(url.lastPathComponent)")
+            await refreshStatus()
+        }
     }
 
     func chooseAppBundle() {
@@ -814,11 +897,19 @@ final class HelperStore {
     func openAppManagementSettings() {
         // Trigger a fresh kernel probe right before opening Settings so macOS guarantees
         // "Antigravity 汉化助手" is registered inside Privacy & Security -> App Management
-        let target = appPath
-        let state = NativeStatusInspector.probeWritePermission(appPath: target)
-        var updated = status
-        updated.permission = state
-        status = updated
+        let isZed = pendingProtectedAction?.isZed ?? (selectedTab == .zed)
+        let state: AppPermissionState
+        if isZed {
+            state = ZedInspector.probeWritePermission(appPath: zedAppPath)
+            var updated = zedStatus
+            updated.permission = state
+            zedStatus = updated
+        } else {
+            state = NativeStatusInspector.probeWritePermission(appPath: appPath)
+            var updated = status
+            updated.permission = state
+            status = updated
+        }
 
         if state.isGranted {
             showPermissionSheet = false
@@ -829,44 +920,71 @@ final class HelperStore {
     }
 
     func recheckPermission(continuePending: Bool = true) async {
-        guard status.exists else { return }
-        let target = appPath
-        let state = await Task.detached(priority: .userInitiated) {
-            NativeStatusInspector.probeWritePermission(appPath: target)
-        }.value
-
-        if appPath == target {
-            var updated = status
-            updated.permission = state
-            status = updated
+        let isZed = pendingProtectedAction?.isZed ?? (selectedTab == .zed)
+        if isZed {
+            guard zedStatus.exists else { return }
+            let target = zedAppPath
+            let state = await Task.detached(priority: .userInitiated) {
+                ZedInspector.probeWritePermission(appPath: target)
+            }.value
+            if zedAppPath == target {
+                var updated = zedStatus
+                updated.permission = state
+                zedStatus = updated
+            }
+            guard state.isGranted else { return }
+        } else {
+            guard status.exists else { return }
+            let target = appPath
+            let state = await Task.detached(priority: .userInitiated) {
+                NativeStatusInspector.probeWritePermission(appPath: target)
+            }.value
+            if appPath == target {
+                var updated = status
+                updated.permission = state
+                status = updated
+            }
+            guard state.isGranted else { return }
         }
 
-        if state.isGranted {
-            let pending = pendingProtectedAction
-            pendingProtectedAction = nil
-            if showPermissionSheet {
-                showPermissionSheet = false
-            }
-            if continuePending, let pending {
-                switch pending {
-                case .localize:
-                    await applyLocalization()
-                case .restore:
-                    await restoreOriginal()
-                }
+        let pending = pendingProtectedAction
+        pendingProtectedAction = nil
+        if showPermissionSheet {
+            showPermissionSheet = false
+        }
+        if continuePending, let pending {
+            switch pending {
+            case .localize:
+                await applyLocalization()
+            case .restore:
+                await restoreOriginal()
+            case .zedLocalize:
+                await applyZedLocalization()
+            case .zedRestore:
+                await restoreZed()
             }
         }
     }
 
-    private func ensureWritePermission(for action: PendingProtectedAction) async -> Bool {
-        let target = appPath
-        let state = await Task.detached(priority: .userInitiated) {
-            NativeStatusInspector.probeWritePermission(appPath: target)
-        }.value
-
-        var updated = status
-        updated.permission = state
-        status = updated
+    func ensureWritePermission(for action: PendingProtectedAction) async -> Bool {
+        let state: AppPermissionState
+        if action.isZed {
+            let target = zedAppPath
+            state = await Task.detached(priority: .userInitiated) {
+                ZedInspector.probeWritePermission(appPath: target)
+            }.value
+            var updated = zedStatus
+            updated.permission = state
+            zedStatus = updated
+        } else {
+            let target = appPath
+            state = await Task.detached(priority: .userInitiated) {
+                NativeStatusInspector.probeWritePermission(appPath: target)
+            }.value
+            var updated = status
+            updated.permission = state
+            status = updated
+        }
 
         if state.isGranted {
             return true
@@ -888,6 +1006,7 @@ final class HelperStore {
             return
         }
         isBusy = true
+        busyTarget = .overview
         busyMessage = "正在注入简体中文汉化..."
         bannerMessage = nil
         appendLog("=== 开始注入中文汉化 (\(appPath)) ===")
@@ -924,12 +1043,14 @@ final class HelperStore {
 
         await refreshStatus()
         isBusy = false
+        busyTarget = nil
         busyMessage = ""
     }
 
     func syncGitHubDicts() async {
         guard !isBusy else { return }
         isBusy = true
+        busyTarget = .overview
         busyMessage = "正在同步 GitHub 社区词典..."
         bannerMessage = nil
         appendLog("=== 开始同步 GitHub 社区最新词典 ===")
@@ -953,6 +1074,7 @@ final class HelperStore {
         }
 
         isBusy = false
+        busyTarget = nil
         busyMessage = ""
     }
 
@@ -962,6 +1084,7 @@ final class HelperStore {
             return
         }
         isBusy = true
+        busyTarget = .overview
         busyMessage = "正在还原官方原版..."
         bannerMessage = nil
         appendLog("=== 开始还原官方 Google 签名原版 ===")
@@ -996,12 +1119,14 @@ final class HelperStore {
 
         await refreshStatus()
         isBusy = false
+        busyTarget = nil
         busyMessage = ""
     }
 
     func restartOnly() async {
         guard !isBusy else { return }
         isBusy = true
+        busyTarget = .overview
         busyMessage = "正在重启 Antigravity..."
         bannerMessage = nil
         let ok = await HelperEngine.restartAntigravity(appPath: appPath) { [weak self] lines in
@@ -1010,6 +1135,7 @@ final class HelperStore {
         setBanner(ok ? "已重新启动 Antigravity。" : "重启失败，请查看控制台日志。", isError: !ok)
         await refreshStatus()
         isBusy = false
+        busyTarget = nil
         busyMessage = ""
     }
 

@@ -8,7 +8,7 @@ BUILD_DIR="$ROOT/build"
 DIST_DIR="$ROOT/dist"
 INSTALL_DEST="/Applications/$APP_NAME.app"
 
-VERSION="2.2.0"
+VERSION="2.3.0"
 DO_INSTALL=1
 DO_UNIVERSAL=0
 DO_PACKAGE=0
@@ -44,14 +44,14 @@ done
 
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 rm -rf "$BUILD_DIR"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/scripts"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Frameworks" "$APP_BUNDLE/Contents/Resources/scripts"
 
-echo "[1/5] Generating macOS AppIcon.icns..."
+echo "[1/6] Generating macOS AppIcon.icns..."
 swift "$ROOT/generate_icon.swift" "$BUILD_DIR/AppIcon.iconset" "$ROOT/Resources/antigravity_mark.png"
 iconutil -c icns "$BUILD_DIR/AppIcon.iconset" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 cp -f "$ROOT/Resources/antigravity_mark.png" "$APP_BUNDLE/Contents/Resources/antigravity_mark.png"
 
-echo "[2/5] Compiling native SwiftUI binary (universal=$DO_UNIVERSAL)..."
+echo "[2/6] Compiling native SwiftUI binary (universal=$DO_UNIVERSAL)..."
 SWIFT_FLAGS=(-O -parse-as-library -framework SwiftUI -framework AppKit -framework Security -framework UniformTypeIdentifiers)
 SWIFT_SOURCES=("$ROOT/Sources/"*.swift)
 if [[ "$DO_UNIVERSAL" -eq 1 ]]; then
@@ -73,16 +73,27 @@ else
     -o "$APP_BUNDLE/Contents/MacOS/$EXEC_NAME"
 fi
 
-echo "[3/5] Bundling localization scripts & dictionary..."
+echo "[3/6] Compiling Zed CoreText localization dylib (universal arm64 + x86_64)..."
+clang -dynamiclib -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -O2 \
+  -Wall -Wextra -Wno-unused-parameter \
+  -framework Foundation -framework AppKit -framework CoreText \
+  -install_name @executable_path/../Frameworks/libzedzh.dylib \
+  -o "$APP_BUNDLE/Contents/Frameworks/libzedzh.dylib" \
+  "$ROOT/Resources/zed/zed_zh_inject.m"
+lipo -info "$APP_BUNDLE/Contents/Frameworks/libzedzh.dylib"
+
+echo "[4/6] Bundling localization scripts & dictionaries..."
 cp -f "$ROOT/Resources/scripts/"*.py \
       "$ROOT/Resources/scripts/"*.js \
       "$ROOT/Resources/scripts/"*.json \
       "$APP_BUNDLE/Contents/Resources/scripts/"
 chmod +x "$APP_BUNDLE/Contents/Resources/scripts/patch_antigravity.py" \
          "$APP_BUNDLE/Contents/Resources/scripts/apply_js_patches.js" \
-         "$APP_BUNDLE/Contents/Resources/scripts/sync_github_dicts.py"
+         "$APP_BUNDLE/Contents/Resources/scripts/sync_github_dicts.py" \
+         "$APP_BUNDLE/Contents/Resources/scripts/patch_zed.py" \
+         "$APP_BUNDLE/Contents/Resources/scripts/sync_zed_dict.py"
 
-echo "[4/5] Writing Info.plist (v$VERSION) & PkgInfo..."
+echo "[5/6] Writing Info.plist (v$VERSION) & PkgInfo..."
 printf "APPL????" > "$APP_BUNDLE/Contents/PkgInfo"
 cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -121,7 +132,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
 </plist>
 PLIST
 
-echo "[5/5] Ad-hoc signing app bundle..."
+echo "[6/6] Ad-hoc signing app bundle..."
+codesign --force --sign - "$APP_BUNDLE/Contents/Frameworks/libzedzh.dylib"
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 

@@ -27,12 +27,17 @@ struct MainShellView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                // Keep all 3 tabs warm in memory for instant (< 1ms) switching without tearing down GlassEffect layers
+                // Keep all tabs warm in memory for instant (< 1ms) switching without tearing down GlassEffect layers
                 ZStack {
                     OverviewView(store: store)
                         .opacity(store.selectedTab == .overview ? 1 : 0)
                         .allowsHitTesting(store.selectedTab == .overview)
                         .accessibilityHidden(store.selectedTab != .overview)
+
+                    ZedView(store: store)
+                        .opacity(store.selectedTab == .zed ? 1 : 0)
+                        .allowsHitTesting(store.selectedTab == .zed)
+                        .accessibilityHidden(store.selectedTab != .zed)
 
                     ConsoleView(store: store)
                         .opacity(store.selectedTab == .console ? 1 : 0)
@@ -59,15 +64,13 @@ struct MainShellView: View {
         }
         .background(WindowStyleConfigurator())
         .liquidWindowBackground()
-        .frame(minWidth: 600, idealWidth: 640, minHeight: 520, idealHeight: 560)
+        .frame(minWidth: 640, idealWidth: 680, minHeight: 520, idealHeight: 560)
         .onDrop(of: [.fileURL], isTargeted: $store.isDropTargeted) { providers in
             guard let item = providers.first else { return false }
             _ = item.loadObject(ofClass: URL.self) { url, _ in
                 guard let url, url.pathExtension == "app" else { return }
                 Task { @MainActor in
-                    store.appPath = url.path
-                    store.setBanner("已切换目标应用为：\(url.lastPathComponent)")
-                    await store.refreshStatus()
+                    await store.handleDroppedApp(url: url)
                 }
             }
             return true
@@ -77,8 +80,11 @@ struct MainShellView: View {
             PermissionSheetView(store: store)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            guard !store.isBusy && store.status.exists else { return }
-            if !store.status.hasWritePermission || store.showPermissionSheet {
+            guard !store.isBusy else { return }
+            let needsCheck = store.showPermissionSheet
+                || (store.status.exists && !store.status.hasWritePermission)
+                || (store.zedStatus.exists && !store.zedStatus.hasWritePermission)
+            if needsCheck {
                 Task {
                     await store.recheckPermission(continuePending: store.showPermissionSheet)
                 }
@@ -91,6 +97,14 @@ struct MainShellView: View {
             }
         } message: {
             Text("将把 \(store.appPath) (v\(store.status.version)) 无损恢复为官方 Google 签名原版（英文界面），恢复后可正常使用应用内自动更新。")
+        }
+        .alert("还原 Zed 为官方原版？", isPresented: $store.showZedRestoreConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("确认还原", role: .destructive) {
+                Task { await store.restoreZed() }
+            }
+        } message: {
+            Text("将把 \(store.zedAppPath) (v\(store.zedStatus.version)) 无损恢复为 Zed 官方签名原版（英文界面），并移除注入的本地化库与词典。")
         }
     }
 
@@ -125,7 +139,7 @@ struct MainShellView: View {
                         .disabled(store.isBusy || store.isRefreshing)
 
                         Button {
-                            store.chooseAppBundle()
+                            store.chooseActiveAppBundle()
                         } label: {
                             Image(systemName: "folder")
                                 .font(.system(size: 12, weight: .semibold))
@@ -135,7 +149,7 @@ struct MainShellView: View {
                         }
                         .buttonStyle(InstantPillButtonStyle())
                         .liquidGlassCapsule(interactive: true)
-                        .help("选择 Antigravity.app")
+                        .help(store.selectedTab == .zed ? "选择 Zed.app" : "选择 Antigravity.app")
                         .disabled(store.isBusy)
                     }
                 }
@@ -163,7 +177,7 @@ struct MainShellView: View {
                             }
                         }
                         .foregroundStyle(isSelected ? .primary : .secondary)
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .background {
                             if isSelected {
@@ -258,7 +272,7 @@ struct MainShellView: View {
             .hairlinePanel(cornerRadius: 99)
         } else {
             HStack(spacing: 6) {
-                Text("拖入 .app 切换目标 · ⌘1 概览 · ⌘2 控制台 · ⌘3 备份 · ⌘R 刷新")
+                Text("拖入 .app 自动识别 · ⌘1 Antigravity · ⌘2 Zed · ⌘3 控制台 · ⌘4 备份 · ⌘R 刷新")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }
@@ -278,7 +292,7 @@ struct MainShellView: View {
                 Image(systemName: "arrow.down.app.dashed")
                     .font(.system(size: 34, weight: .light))
                     .foregroundStyle(Color.accentColor)
-                Text("松开以切换目标 Antigravity.app")
+                Text("松开以切换目标应用（自动识别 Antigravity / Zed）")
                     .font(.system(size: 15, weight: .semibold, design: .rounded))
             }
             .padding(.horizontal, 32)
@@ -303,26 +317,31 @@ struct AntigravityZhHelperApp: App {
         WindowGroup("Antigravity 汉化助手") {
             MainShellView(store: store)
         }
-        .defaultSize(width: 640, height: 560)
+        .defaultSize(width: 680, height: 560)
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("导航") {
-                Button("概览") {
+                Button("Antigravity") {
                     withAnimation(.easeOut(duration: 0.16)) { store.selectedTab = .overview }
                 }
                 .keyboardShortcut("1", modifiers: .command)
 
+                Button("Zed") {
+                    withAnimation(.easeOut(duration: 0.16)) { store.selectedTab = .zed }
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
                 Button("控制台") {
                     withAnimation(.easeOut(duration: 0.16)) { store.selectedTab = .console }
                 }
-                .keyboardShortcut("2", modifiers: .command)
+                .keyboardShortcut("3", modifiers: .command)
 
                 Button("备份") {
                     withAnimation(.easeOut(duration: 0.16)) { store.selectedTab = .backups }
                 }
-                .keyboardShortcut("3", modifiers: .command)
+                .keyboardShortcut("4", modifiers: .command)
 
                 Divider()
 

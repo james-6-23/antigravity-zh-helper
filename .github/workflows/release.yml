@@ -47,14 +47,22 @@ jobs:
         run: |
           python3 -m py_compile \
             Resources/scripts/patch_antigravity.py \
-            Resources/scripts/sync_github_dicts.py
+            Resources/scripts/sync_github_dicts.py \
+            Resources/scripts/patch_zed.py \
+            Resources/scripts/sync_zed_dict.py
           node --check Resources/scripts/apply_js_patches.js
-          node -e "JSON.parse(require('fs').readFileSync('Resources/scripts/super_dict_zh_cn.json', 'utf8')); console.log('Dictionary JSON valid')"
+          node -e "
+            for (const f of ['super_dict_zh_cn.json', 'zed_dict_zh_cn.json', 'zed_dict_overrides.json']) {
+              JSON.parse(require('fs').readFileSync('Resources/scripts/' + f, 'utf8'));
+              console.log(f + ' JSON valid');
+            }
+          "
 
       - name: Sync latest community dictionaries (optional)
         if: ${{ inputs.sync_dicts == true }}
         run: |
           python3 Resources/scripts/sync_github_dicts.py --out-dir Resources/scripts
+          python3 Resources/scripts/sync_zed_dict.py --out-dir Resources/scripts
 
       - name: Determine release version
         id: meta
@@ -133,6 +141,7 @@ jobs:
         run: |
           codesign --verify --deep --strict "build/Antigravity 汉化助手.app"
           lipo -info "build/Antigravity 汉化助手.app/Contents/MacOS/AntigravityZhHelper"
+          lipo -info "build/Antigravity 汉化助手.app/Contents/Frameworks/libzedzh.dylib"
           cat dist/SHA256SUMS.txt
 
       - name: Upload Actions build artifacts

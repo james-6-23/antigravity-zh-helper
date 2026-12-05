@@ -10,3 +10,4 @@ __pycache__/
 .swiftpm/
 .build/
 sync_meta.json
+zed_sync_meta.json

@@ -1,6 +1,6 @@
 # Antigravity 汉化助手 (macOS)
 
-专为 **Google Antigravity 2.x** 桌面端打造的原生 macOS SwiftUI 中文汉化注入工具，支持一键汉化、实时同步 GitHub 社区最新词典、按版本自动备份与无损还原 Google 官方原版。
+专为 **Google Antigravity 2.x** 与 **Zed** 桌面端打造的原生 macOS SwiftUI 中文汉化注入工具，支持一键汉化、实时同步 GitHub 社区最新词典、按版本自动备份与无损还原官方签名原版。
 
 ## 主要特性
 
@@ -14,7 +14,12 @@
   - 首次注入自动按版本号备份 `app.asar`、`Info.plist`、可执行文件及 `_CodeSignature` 至 `~/.gemini/antigravity/localization-backup/<version>/`。
   - 注入前强制对全部修改模块执行 `node --check` 语法校验与 ASAR SHA-256 块完整性校验，并自动更新 `Info.plist` 哈希与保留原有 entitlements 完成本地重签名。
   - 一键即可无损还原回官方 Google 签名原版（通过 `codesign --verify --deep --strict`）。
-- **一键同步最新社区词典**：内置 GitHub 同步脚本，可随时拉取最新社区词典并通过安全扫描后自动合并，快速适配 Antigravity 后续新版本。
+- **Zed 原生 CoreText 汉化注入**（新增 **Zed** 页签）：
+  - 针对 Rust + GPUI 原生架构的 Zed，通过写入弱引用加载命令 `LC_LOAD_WEAK_DYLIB` 加载 `libzedzh.dylib`，在 CoreText 排版层拦截非等宽界面文字并实时替换为简体中文，菜单栏 / 弹窗 / 打开面板由 AppKit swizzle 同步汉化。
+  - 天然跳过等宽字体（编辑器代码正文、终端均保持原样不误翻），并支持 `{}` / `{name}` 动态占位句式匹配。
+  - 完整共用按版本自动备份（`~/.gemini/antigravity/localization-backup/zed/<version>/`）、无损还原官方签名、权限引导与社区词典同步流程；支持拖入 `Zed.app` 自动识别切换页签。
+  - 临时关闭 Zed 汉化：`defaults write dev.zed.Zed ZedZhDisabled -bool YES`（重新开启删掉该项即可）。
+- **一键同步最新社区词典**：内置 GitHub 同步脚本，可随时拉取 Antigravity 与 Zed 社区最新词典并通过安全过滤后自动合并，快速适配后续新版本。
 
 ## 下载与安装
 
@@ -59,6 +64,7 @@ cd antigravity-zh-helper
 - [antigravity-cn-community/Antigravity-Chinese-Localization](https://github.com/antigravity-cn-community/Antigravity-Chinese-Localization)
 - [qqxpee/antigravity2-cn](https://github.com/qqxpee/antigravity2-cn)
 - [Silas-02/antigravity-desktop-cn](https://github.com/Silas-02/antigravity-desktop-cn)
+- [TC999/zed-loc](https://github.com/TC999/zed-loc)
 
 ## License
 

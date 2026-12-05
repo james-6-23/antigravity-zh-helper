@@ -5,6 +5,8 @@ struct OverviewView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ViewState private var isHoveringPath = false
 
+    private var isOverviewBusy: Bool { store.isBusy && store.busyTarget == .overview }
+
     var body: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 14)
@@ -13,7 +15,7 @@ struct OverviewView: View {
             VStack(spacing: 14) {
                 AntigravityHeroEmblem(
                     status: store.status,
-                    isBusy: store.isBusy,
+                    isBusy: isOverviewBusy,
                     size: 86
                 )
 
@@ -116,7 +118,7 @@ struct OverviewView: View {
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        if store.isBusy {
+                        if isOverviewBusy {
                             ProgressView()
                                 .controlSize(.small)
                                 .tint(.white)
@@ -211,7 +213,7 @@ struct OverviewView: View {
     }
 
     private var primaryButtonTitle: String {
-        if store.isBusy && !store.busyMessage.isEmpty {
+        if isOverviewBusy && !store.busyMessage.isEmpty {
             return store.busyMessage
         }
         if needsAuthFirst {

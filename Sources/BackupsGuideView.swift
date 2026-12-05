@@ -7,7 +7,24 @@ struct BackupsGuideView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                backupSection
+                backupSection(
+                    title: "Antigravity 原版备份",
+                    appLabel: "Antigravity",
+                    records: store.backupRecords,
+                    hasCurrentBackup: store.status.hasBackup,
+                    emptyHint: "尚未创建 Antigravity 原版备份。首次一键汉化时会自动存档官方签名的 app.asar、Info.plist 与 _CodeSignature。",
+                    folderPath: HelperEngine.backupRoot,
+                    onRestore: { store.showRestoreConfirm = true }
+                )
+                backupSection(
+                    title: "Zed 原版备份",
+                    appLabel: "Zed",
+                    records: store.zedBackupRecords,
+                    hasCurrentBackup: store.zedStatus.hasBackup,
+                    emptyHint: "尚未创建 Zed 原版备份。首次注入 Zed 汉化时会自动存档官方签名的主程序、Info.plist 与 _CodeSignature。",
+                    folderPath: HelperEngine.zedBackupRoot(),
+                    onRestore: { store.showZedRestoreConfirm = true }
+                )
                 updateFlowSection
                 coverageFooter
             }
@@ -20,48 +37,56 @@ struct BackupsGuideView: View {
 
     // MARK: - Section 1: Apple Inset-Grouped Backup Vault
 
-    private var backupSection: some View {
+    private func backupSection(
+        title: String,
+        appLabel: String,
+        records: [BackupRecord],
+        hasCurrentBackup: Bool,
+        emptyHint: String,
+        folderPath: String,
+        onRestore: @escaping () -> Void
+    ) -> some View {
         let dividerColor = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("原版备份")
+                Text(title)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
                 LiquidGlassGroup(spacing: 6) {
                     HStack(spacing: 6) {
                         Button("在访达中打开") {
-                            store.openBackupFolder()
+                            store.openBackupFolder(folderPath)
                         }
                         .liquidSecondaryButtonStyle()
                         .controlSize(.small)
 
                         Button("还原当前版本") {
-                            store.showRestoreConfirm = true
+                            onRestore()
                         }
-                        .liquidSecondaryButtonStyle(tint: store.status.hasBackup ? .orange : nil)
+                        .liquidSecondaryButtonStyle(tint: hasCurrentBackup ? .orange : nil)
                         .controlSize(.small)
-                        .disabled(store.isBusy || !store.status.hasBackup)
+                        .disabled(store.isBusy || !hasCurrentBackup)
                     }
                 }
             }
             .padding(.horizontal, 2)
 
             VStack(spacing: 0) {
-                if store.backupRecords.isEmpty {
+                if records.isEmpty {
                     HStack(spacing: 10) {
                         Image(systemName: "externaldrive.badge.checkmark")
                             .font(.system(size: 15))
                             .foregroundStyle(.tertiary)
-                        Text("尚未创建原版备份。首次一键汉化时会自动存档官方签名的 app.asar、Info.plist 与 _CodeSignature。")
+                        Text(emptyHint)
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    ForEach(Array(store.backupRecords.enumerated()), id: \.element.id) { idx, record in
+                    ForEach(Array(records.enumerated()), id: \.element.id) { idx, record in
                         if idx > 0 {
                             Rectangle()
                                 .fill(dividerColor)
@@ -77,7 +102,7 @@ struct BackupsGuideView: View {
 
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
-                                    Text("Antigravity v\(record.version)")
+                                    Text("\(appLabel) v\(record.version)")
                                         .font(.system(size: 13, weight: .medium))
                                     if record.isCurrentVersion {
                                         Text("当前版本")
@@ -136,7 +161,7 @@ struct BackupsGuideView: View {
                 UpdateStepColumn(
                     number: "01",
                     title: "还原官方原版",
-                    detail: "恢复 Google 签名，解除应用内更新校验",
+                    detail: "恢复官方签名（Zed 自动更新会直接覆盖应用，也可直接更新）",
                     isRecommended: store.status.isLocalized && store.status.hasBackup
                 )
 
@@ -144,8 +169,8 @@ struct BackupsGuideView: View {
 
                 UpdateStepColumn(
                     number: "02",
-                    title: "更新 Antigravity",
-                    detail: "打开原版自动更新，或安装官方新版",
+                    title: "更新目标应用",
+                    detail: "使用应用内更新，或下载官方新版覆盖安装",
                     isRecommended: store.status.exists && !store.status.isLocalized
                 )
 
@@ -154,7 +179,7 @@ struct BackupsGuideView: View {
                 UpdateStepColumn(
                     number: "03",
                     title: "同步并重新汉化",
-                    detail: "拉取最新社区词典，一键重新注入中文",
+                    detail: "拉取最新社区词典，一键重新注入简体中文",
                     isRecommended: false
                 )
             }
@@ -170,7 +195,7 @@ struct BackupsGuideView: View {
             Image(systemName: "shield.checkered")
                 .font(.system(size: 12))
                 .foregroundStyle(.tertiary)
-            Text("内置 \(store.formattedDictCount) 条精选词条与 27 个主进程原生模块 · 自动隔离聊天正文、代码块与终端防误翻")
+            Text("Antigravity 内置 \(store.formattedDictCount) 条词条与 27 个主进程模块 · Zed 内置 \(store.zedFormattedDictCount) 条词条（CoreText 原生注入，跳过等宽代码与终端）")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -7,8 +7,12 @@ struct PermissionSheetView: View {
     @ViewState private var isChecking = false
     @ViewState private var lastCheckDenied = false
 
+    private var permCtx: PermissionContext {
+        store.activePermissionContext
+    }
+
     private var isOwnershipIssue: Bool {
-        store.status.permission == .needsFileOwnership
+        permCtx.permission == .needsFileOwnership
     }
 
     var body: some View {
@@ -28,7 +32,7 @@ struct PermissionSheetView: View {
                     .font(.system(size: 18, weight: .semibold, design: .rounded))
 
                 Text(isOwnershipIssue
-                     ? "当前用户对 \(store.appPath) 没有写入权限，请确认应用归属当前账户或将 Antigravity 重新拖入「应用程序」。"
+                     ? "当前用户对 \(permCtx.appPath) 没有写入权限，请确认应用归属当前账户或将 \(permCtx.appName) 重新拖入「应用程序」。"
                      : "macOS 系统会保护「应用程序」内的应用包。注入汉化或还原原版前，请先授权本助手更新其他应用程序。")
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
@@ -126,7 +130,7 @@ struct PermissionSheetView: View {
                                 lastCheckDenied = false
                                 await store.recheckPermission(continuePending: true)
                                 isChecking = false
-                                if !store.status.hasWritePermission {
+                                if !store.activePermissionContext.permission.isGranted {
                                     withAnimation(.easeOut(duration: 0.16)) {
                                         lastCheckDenied = true
                                     }
